@@ -34,6 +34,35 @@ class ParsedEvent:
         )
 
 
+def flatten(
+    value: Any,
+    parent_key: str = "",
+    sep: str = ".",
+) -> dict[str, Any]:
+    """Flatten nested JSON into a single dict of dotted keys.
+
+    Mirrors how Elasticsearch/ECS represents documents so that both nested
+    (``{"source": {"ip": "1.2.3.4"}}``) and pre-flattened (``{"source.ip": ...}``)
+    inputs collapse to the same canonical ``source.ip`` key. Lists of scalars are
+    joined with ``", "``; lists of objects are indexed (``tag.0``, ``tag.1``).
+    """
+
+    items: dict[str, Any] = {}
+    if isinstance(value, Mapping):
+        for key, val in value.items():
+            new_key = f"{parent_key}{sep}{key}" if parent_key else str(key)
+            items.update(flatten(val, new_key, sep))
+    elif isinstance(value, (list, tuple)):
+        if all(not isinstance(item, (Mapping, list, tuple)) for item in value):
+            items[parent_key] = ", ".join(sanitize_text(item) for item in value)
+        else:
+            for index, item in enumerate(value):
+                items.update(flatten(item, f"{parent_key}{sep}{index}", sep))
+    else:
+        items[parent_key] = value
+    return items
+
+
 def sanitize_text(value: Any) -> str:
     """Return a UTF-8 safe string."""
 
@@ -76,6 +105,7 @@ def ensure_tz(dt: datetime | None, default_tz: tzinfo | None) -> datetime | None
 
 __all__ = [
     "ParsedEvent",
+    "flatten",
     "sanitize_text",
     "safe_int",
     "safe_float",

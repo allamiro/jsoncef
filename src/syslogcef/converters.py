@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable
 from collections.abc import Mapping as MappingABC
 from datetime import datetime, tzinfo
@@ -12,7 +13,7 @@ from .mappings import get_mapping
 from .mappings.base import Mapping
 from .parsing import ParsedSyslog
 from .parsing import parse_syslog as _parse_syslog
-from .utils import ParsedEvent, ensure_tz, sanitize_text
+from .utils import ParsedEvent, ensure_tz, flatten, sanitize_text
 
 __all__ = ["convert_line", "parse_syslog", "from_json", "to_cef"]
 
@@ -21,45 +22,66 @@ DEFAULT_VENDOR = "JSON-SYSLOG"
 DEFAULT_PRODUCT = "syslogcef"
 DEFAULT_VERSION = "0.1.0"
 
+logger = logging.getLogger("syslogcef")
+
 
 def parse_syslog(line: str, *, default_tz: tzinfo | None = None) -> ParsedSyslog:
     return _parse_syslog(line, default_tz=default_tz)
 
 
 def from_json(event: MappingABC[str, Any], *, default_tz: tzinfo | None = None) -> ParsedEvent:
-    timestamp = _parse_timestamp(event)
+    # Flatten nested JSON (real Elasticsearch ``_source`` documents) and
+    # pre-flattened dotted documents to the same canonical key space, so ECS
+    # fields such as ``source.ip`` are addressable regardless of input shape.
+    flat = flatten(event)
+    timestamp = _parse_timestamp(flat)
     if timestamp:
         timestamp = ensure_tz(timestamp, default_tz)
-    host = _coalesce(event, ["host", "hostname", "deviceHostName"])
-    app = _coalesce(event, ["app", "appname", "process", "program"])
-    priority = None
-    if "priority" in event:
-        try:
-            priority = int(event["priority"])
-        except (TypeError, ValueError):
-            priority = None
-    message = sanitize_text(event.get("message") or event.get("msg") or json.dumps(event))
-    fields = {key: value for key, value in event.items() if value is not None}
+    host = _coalesce(
+        flat,
+        ["host", "hostname", "deviceHostName", "host.name", "observer.name", "log.source.address"],
+    )
+    app = _coalesce(
+        flat,
+        ["app", "appname", "process", "program", "process.name", "service.type", "event.module"],
+    )
+    priority = _coalesce_int(flat, ["priority"])
+    message = sanitize_text(flat.get("message") or flat.get("msg") or json.dumps(event))
+    fields = {
+        key: sanitize_text(value)
+        for key, value in flat.items()
+        if value is not None and value != ""
+    }
     return ParsedEvent(
         timestamp=timestamp,
         host=host,
         app_name=app,
         priority=priority,
         message=message,
-        fields={k: sanitize_text(v) for k, v in fields.items()},
+        fields=fields,
         raw=event,
         source=app or host,
     )
 
 
-def _parse_timestamp(event: MappingABC[str, Any]) -> datetime | None:
-    for key in ("timestamp", "time", "@timestamp", "eventTime"):
-        value = event.get(key)
+def _parse_timestamp(fields: MappingABC[str, Any]) -> datetime | None:
+    for key in ("timestamp", "time", "@timestamp", "eventTime", "event.created", "event.start"):
+        value = fields.get(key)
         if not value:
             continue
         parsed = smart_parse(str(value))
         if parsed is not None:
             return parsed
+    return None
+
+
+def _coalesce_int(data: MappingABC[str, Any], keys: Iterable[str]) -> int | None:
+    for key in keys:
+        if key in data:
+            try:
+                return int(data[key])
+            except (TypeError, ValueError):
+                return None
     return None
 
 
@@ -88,11 +110,9 @@ def to_cef(
         name=mapping_result.name,
         severity=severity,
     )
-    extensions = {
-        "deviceVendor": vendor,
-        "deviceProduct": product,
-        "deviceVersion": version,
-    }
+    # Vendor/product/version belong to the CEF header (set above) and must not be
+    # duplicated as extension keys, which are reserved for event attributes.
+    extensions: dict[str, str] = {}
     if event.timestamp:
         extensions["end"] = event.timestamp.isoformat()
     if event.host:
@@ -123,6 +143,7 @@ def convert_line(
     except Exception as exc:
         if strict:
             raise
+        logger.warning("falling back for unparseable line: %s", exc)
         fallback_event = ParsedEvent(
             timestamp=None,
             host=None,

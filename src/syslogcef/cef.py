@@ -11,6 +11,7 @@ __all__ = [
     "escape_cef_extension",
     "format_extensions",
     "priority_to_severity",
+    "log_level_to_severity",
     "build_cef",
 ]
 
@@ -39,15 +40,25 @@ class CEFHeader:
         return "|".join(parts)
 
 
-_HEADER_ESCAPE = str.maketrans({"\\": r"\\\\", "|": r"\|", "=": r"\="})
-_EXTENSION_ESCAPE = str.maketrans({"\\": r"\\\\", "=": r"\="})
+# Per the ArcSight CEF specification, in the header (prefix) only the pipe and
+# backslash characters are special. A literal newline cannot appear in a header,
+# so we encode it defensively to keep each record on a single line.
+_HEADER_ESCAPE = str.maketrans({"\\": r"\\", "|": r"\|", "\n": r"\n", "\r": r"\r"})
+# In an extension value, backslash and equals are special. Records are
+# line-oriented, so embedded newlines/carriage returns must be encoded or they
+# would split a single event across multiple lines.
+_EXTENSION_ESCAPE = str.maketrans({"\\": r"\\", "=": r"\=", "\n": r"\n", "\r": r"\r"})
 
 
 def escape_cef_header(value: str) -> str:
+    """Escape a CEF header field (single backslash -> ``\\``, ``|`` -> ``\\|``)."""
+
     return sanitize_text(value).translate(_HEADER_ESCAPE)
 
 
 def escape_cef_extension(value: str) -> str:
+    """Escape a CEF extension value (``\\``, ``=`` and newlines)."""
+
     return sanitize_text(value).translate(_EXTENSION_ESCAPE)
 
 
@@ -88,6 +99,41 @@ def priority_to_severity(priority: int | None) -> int:
         7: 1,
     }
     return mapping.get(syslog_severity, 3)
+
+
+# Textual log levels (syslog words, ECS ``log.level``, common vendor variants)
+# mapped to the CEF 0-10 severity scale.
+_LOG_LEVEL_SEVERITY = {
+    "emerg": 10,
+    "emergency": 10,
+    "panic": 10,
+    "alert": 9,
+    "crit": 9,
+    "critical": 9,
+    "fatal": 9,
+    "err": 7,
+    "error": 7,
+    "warn": 6,
+    "warning": 6,
+    "notice": 4,
+    "info": 3,
+    "information": 3,
+    "informational": 3,
+    "debug": 1,
+    "trace": 1,
+}
+
+
+def log_level_to_severity(level: str | None) -> int | None:
+    """Map a textual log level (e.g. ``warning``, ``critical``) to CEF 0-10.
+
+    Returns ``None`` when the level is unknown so callers can fall back to other
+    severity signals deterministically.
+    """
+
+    if not level:
+        return None
+    return _LOG_LEVEL_SEVERITY.get(str(level).strip().lower())
 
 
 def build_cef(

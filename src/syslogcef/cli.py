@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 import time
 from collections import defaultdict
@@ -45,9 +46,12 @@ from .converters import (
     parse_syslog,
     to_cef,
 )
-from .mappings import get_mapping
+from .mappings import available_sources, get_mapping
 from .mappings.base import Mapping, MappingResult, load_mapping_file
 from .utils import ParsedEvent
+from .validation import is_valid_cef
+
+logger = logging.getLogger("syslogcef")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -63,13 +67,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--source",
         default="default",
-        help="Source mapping to use (cisco, linux, f5, vmware, default)",
+        help="Source mapping to use: " + ", ".join(available_sources()),
     )
     parser.add_argument("--watch", action="store_true", help="Tail the input file for new lines")
     parser.add_argument("--workers", type=int, default=1, help="Number of worker threads")
     parser.add_argument("--tz", dest="timezone", help="Default timezone for naive timestamps")
     parser.add_argument("--strict", action="store_true", help="Fail on parse errors")
     parser.add_argument("--stats", action="store_true", help="Print statistics to stderr")
+    parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="Validate each CEF record and count invalid output",
+    )
+    parser.add_argument(
+        "--log-level",
+        default="WARNING",
+        help="Logging level (DEBUG, INFO, WARNING, ERROR)",
+    )
     parser.add_argument("--mapping-file", help="Additional mapping overrides (JSON or YAML)")
     return parser
 
@@ -102,6 +116,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    logging.basicConfig(
+        level=getattr(logging, str(args.log_level).upper(), logging.WARNING),
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
     default_tz = _get_timezone(args.timezone)
 
     base_mapping = get_mapping(args.source)
@@ -123,6 +142,16 @@ def main(argv: Iterable[str] | None = None) -> int:
 
     processed = 0
     failed = 0
+    invalid = 0
+
+    def emit(cef_line: str) -> None:
+        nonlocal failed, invalid
+        if "flexString1=parse_error" in cef_line:
+            failed += 1
+        if args.validate and not is_valid_cef(cef_line):
+            invalid += 1
+            logger.warning("invalid CEF produced: %s", cef_line)
+        output_stream.write(cef_line + "\n")
 
     try:
         if executor:
@@ -141,8 +170,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 try:
                     cef_line = future.result()
                     processed += 1
-                    failed += int("flexString1=parse_error" in cef_line)
-                    output_stream.write(cef_line + "\n")
+                    emit(cef_line)
                 except Exception:
                     if args.strict:
                         raise
@@ -151,8 +179,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             for line in input_iter:
                 cef_line = convert_single(line, mapping, args, default_tz)
                 processed += 1
-                failed += int("flexString1=parse_error" in cef_line)
-                output_stream.write(cef_line + "\n")
+                emit(cef_line)
     finally:
         if output_stream is not sys.stdout:
             output_stream.close()
@@ -160,7 +187,10 @@ def main(argv: Iterable[str] | None = None) -> int:
             executor.shutdown()
 
     if args.stats:
-        sys.stderr.write(f"processed={processed} failed={failed}\n")
+        stats = f"processed={processed} failed={failed}"
+        if args.validate:
+            stats += f" invalid={invalid}"
+        sys.stderr.write(stats + "\n")
     return 0
 
 

@@ -12,9 +12,10 @@ DATA_DIR = Path(__file__).parent / "data"
 def test_convert_line_syslog_sample():
     with (DATA_DIR / "cisco-ios.log").open(encoding="utf-8") as handle:
         line = handle.readline()
-    cef = convert_line(line, source="cisco")
-    assert cef.startswith("CEF:0")
-    assert "deviceVendor" in cef
+    cef = convert_line(line, source="cisco", vendor="Cisco")
+    assert cef.startswith("CEF:0|Cisco|")
+    # Vendor/product/version live in the header, not duplicated as extensions.
+    assert "deviceVendor=" not in cef
 
 
 def test_from_json_sample():

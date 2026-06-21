@@ -1,0 +1,10 @@
+{
+  "timestamp": "2023-06-20T02:41:40Z",
+  "message": "user logged in",
+  "host": "app-server-1",
+  "app": "authd",
+  "user": "bob",
+  "status": "ok",
+  "count": 0,
+  "details": null
+}

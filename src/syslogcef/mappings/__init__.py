@@ -3,6 +3,7 @@ from __future__ import annotations
 from .base import BaseMapping, Mapping, MappingResult
 from .cisco import mapping as cisco
 from .default import mapping as default
+from .elastic import mapping as elastic
 from .f5 import mapping as f5
 from .linux import mapping as linux
 from .vmware import mapping as vmware
@@ -12,8 +13,10 @@ __all__ = [
     "Mapping",
     "MappingResult",
     "get_mapping",
+    "available_sources",
     "cisco",
     "default",
+    "elastic",
     "f5",
     "linux",
     "vmware",
@@ -25,7 +28,15 @@ _REGISTRY: dict[str, BaseMapping] = {
     "linux": linux,
     "f5": f5,
     "vmware": vmware,
+    "elastic": elastic,
+    "ecs": elastic,
 }
+
+
+def available_sources() -> list[str]:
+    """Return the sorted list of registered mapping source names."""
+
+    return sorted(_REGISTRY)
 
 
 def get_mapping(name: str | None) -> BaseMapping:

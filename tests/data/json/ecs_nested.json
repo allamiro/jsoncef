@@ -1,0 +1,18 @@
+{
+  "@timestamp": "2023-02-01T12:34:56.000Z",
+  "message": "failed logon attempt",
+  "event": {
+    "code": "4625",
+    "action": "logon-failed",
+    "category": ["authentication"],
+    "outcome": "failure",
+    "severity": 4,
+    "dataset": "windows.security"
+  },
+  "log": {"level": "warning"},
+  "host": {"name": "win-dc-01"},
+  "source": {"ip": "10.0.0.5", "port": 51344, "user": {"name": "alice"}},
+  "destination": {"ip": "10.0.0.9", "port": 3389},
+  "network": {"transport": "tcp"},
+  "tags": ["forwarded", "windows"]
+}
