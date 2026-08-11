@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import timezone
 
-from syslogcef.parsing import parse_kv_pairs, parse_syslog
+from jsoncef.parsing import parse_kv_pairs, parse_syslog
 
 
 def test_parse_rfc3164_line():

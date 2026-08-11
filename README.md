@@ -1,41 +1,82 @@
-# syslogcef
+# jsoncef
 
-`syslogcef` is a lightweight Python package that turns raw RFC3164/RFC5424 syslog or JSON events into ArcSight CEF. It provides a composable mapping layer, streaming command line tools, and a small API for embedding the converter in other services.
+`jsoncef` converts JSON logs — including Elastic Common Schema (ECS)
+events — into ArcSight Common Event Format (CEF). Point it at NDJSON from
+Elasticsearch/Logstash/Beats, a JSON-emitting device, or an application
+log, and it produces CEF lines ready for any SIEM that consumes CEF.
 
-- Converts classic syslog and structured JSON events to deterministic CEF output
-- Handles timezone normalisation, key/value extraction, and UTF-8 sanitisation
-- Ships with vendor tuned mappings for Cisco, Linux, F5 and VMware plus a sane default
-- CLI supports streaming input, tail mode and worker pools for high-throughput ingestion
+Looking for classic syslog conversion (RFC3164/RFC5424 dialects, journald,
+vendor syslog formats)? That lives in the sibling project
+[syslogcef](https://github.com/allamiro/syslogcef). `jsoncef` focuses on
+JSON sources, though it will still fall back to basic syslog parsing when
+a non-JSON line shows up in the stream.
 
 ![Architecture](images/jsoncef.png)
+
+## Features
+
+- **ECS to CEF out of the box**: nested ECS documents are flattened
+  (`source.ip`, `event.action`, ...) and mapped to canonical CEF extension
+  keys (`src`, `spt`, `dst`, `act`, `suser`, `proto`, ...). ECS events are
+  auto-detected — no flags needed.
+- Severity derived from `event.severity` or `log.level`, falling back to
+  syslog priority.
+- Additional vendor mappings (Cisco, Linux, F5, VMware) plus a generic
+  default, selectable with `--source`.
+- Custom overrides via JSON/YAML mapping files (`--mapping-file`).
+- Streaming CLI: stdin/file input, `--watch` tail mode, worker threads,
+  stats, and no runtime dependencies.
+- Malformed lines never abort a stream: they are emitted as CEF events
+  tagged `flexString1=parse_error` (or fail fast with `--strict`).
+- CEF-spec-correct escaping of untrusted log content in header and
+  extension fields, including newline neutralization so crafted messages
+  cannot split or forge records.
 
 ## Installation
 
 ```bash
+pip install jsoncef
+```
+
+From source:
+
+```bash
+git clone https://github.com/allamiro/jsoncef.git
+cd jsoncef
 pip install .
 ```
 
-The package requires Python 3.10 or later.
+Requires Python 3.10 or later. No runtime dependencies (PyYAML only if
+you use YAML mapping files).
 
 ## Quickstart
 
-Convert syslog files to CEF and stream the output to stdout:
+Convert an ECS NDJSON export (auto-detected):
 
 ```bash
-syslogcef --input syslog-logs/cisco/cisco-ios.log --source cisco
+jsoncef --input samples/ecs.ndjson
 ```
 
-Process JSON events from stdin, using the Linux mapping and capturing statistics:
-
-```bash
-cat json-logs/cisco/cisco-ios.json \
-  | syslogcef --format json --source linux --stats
+```text
+CEF:0|JSONCEF|jsoncef|0.2.0|FW-1001|connection_denied|7|deviceVendor=JSONCEF deviceProduct=jsoncef deviceVersion=0.2.0 end=2026-08-11T09:15:00+00:00 msg=Connection denied src=10.1.1.1 spt=51515 suser=alice dst=203.0.113.9 dpt=443 dvchost=fw01.example.com proto=tcp act=connection_denied outcome=failure cat=network cs1Label=ruleName cs1=deny-outbound ...
 ```
 
-Watch a log file for updates and write CEF to a file:
+Stream JSON events from stdin and print statistics:
 
 ```bash
-syslogcef --input /var/log/messages --output /tmp/messages.cef --watch --source linux
+kubectl logs my-app | jsoncef --format json --stats
+```
+
+Watch a file for new events and append CEF to an output file:
+
+```bash
+jsoncef --input /var/log/app/events.ndjson --output /var/log/cef/app.cef --watch
+```
+
+Force a specific mapping instead of auto-detection:
+
+```bash
+jsoncef --input firewall.ndjson --source cisco
 ```
 
 ## Library usage
@@ -43,81 +84,117 @@ syslogcef --input /var/log/messages --output /tmp/messages.cef --watch --source 
 ```python
 import json
 
-from syslogcef import convert_line, parse_syslog, from_json, to_cef
-from syslogcef.mappings import get_mapping
+from jsoncef import convert_line, from_json, select_mapping, to_cef
+from jsoncef.mappings import get_mapping
 
-syslog_line = "<189>Feb  8 04:00:48 host sshd[123]: user=alice action=login"
-parsed = parse_syslog(syslog_line)
-event = parsed.as_event()
-cef = to_cef(event, vendor="Example", product="Collector", version="1.0", mapping=get_mapping("linux"))
-print(cef)
+ecs_event = {
+    "@timestamp": "2026-08-11T09:15:00Z",
+    "event": {"action": "user_login", "outcome": "success"},
+    "source": {"ip": "192.0.2.44"},
+    "user": {"name": "bob"},
+    "host": {"name": "app01"},
+    "message": "User logged in",
+}
 
-json_event = {"message": "Login", "host": "firewall", "action": "allow"}
-cef_line = convert_line(json.dumps(json_event))
+# One call per line (mapping auto-selected):
+print(convert_line(json.dumps(ecs_event)))
+
+# Or step by step with full control:
+event = from_json(ecs_event)
+mapping = get_mapping("ecs")            # or select_mapping(event) to auto-detect
+print(to_cef(event, "Example", "Collector", "1.0", mapping))
 ```
-
-## Mapping architecture
-
-Mappings translate parsed events into CEF signature, name, severity and extension dictionaries. Built-in mappings live under `syslogcef.mappings`:
-
-- `default`: generic conversion that preserves message, host and process information
-- `cisco`: tailored to ASA/IOS events with action/severity detection and network fields
-- `linux`: surfaces authentication and auditd attributes
-- `f5`: maps client/server addressing fields from BIG-IP style logs
-- `vmware`: extracts hypervisor user and VM identifiers
-
-Mappings conform to a simple protocol and can be extended with JSON/YAML override files via `--mapping-file`. Overrides support Python format strings using event fields (`src`, `dst`, `msg`, …) and merge with the mapping result.
 
 ## CLI reference
 
-Run `syslogcef --help` for the full option list. Key flags:
+Run `jsoncef --help` for the full option list. Key flags:
 
-- `--format {syslog,json}`: force input format instead of auto detection
-- `--source`: choose mapping source (`default`, `cisco`, `linux`, `f5`, `vmware`)
-- `--watch`: tail the input file for streaming ingestion
-- `--workers N`: convert lines in parallel using worker threads
-- `--tz Europe/Berlin`: default timezone for naive timestamps
-- `--strict`: abort on parse errors; otherwise errors are tagged inside the CEF payload
-- `--stats`: print processed/failed counters to stderr
+| Option | Description |
+| ------ | ----------- |
+| `--input, -i` | Input file, or `-` for stdin (default). |
+| `--output, -o` | Output file, or `-` for stdout (default). |
+| `--format {syslog,json}` | Force input format instead of auto detection. |
+| `--source` | Mapping: `ecs`, `cisco`, `linux`, `f5`, `vmware`, `default`. Omit to auto-detect ECS and use `default` otherwise. |
+| `--mapping-file` | JSON/YAML extension overrides merged into the mapping result. |
+| `--watch` | Tail the input file for new lines. |
+| `--workers N` | Convert lines in parallel worker threads. |
+| `--tz Europe/Berlin` | Default timezone for naive timestamps. |
+| `--strict` | Abort on parse errors instead of emitting tagged fallback events. |
+| `--stats` | Print processed/failed counters to stderr. |
+| `--vendor / --product / --version` | Override the CEF header device fields. |
 
-## Performance tips
+## ECS field mapping
 
-- Use `--workers` when CPU-bound mappings dominate the workload; throughput scales with available cores for pure Python workloads.
-- Prefer piping data directly to the CLI to avoid storing large intermediate files.
-- The `scripts/bench.py` helper exercises conversion throughput:
-  ```bash
-  python scripts/bench.py tests/data/cisco-ios.log --lines 10000
-  ```
+The `ecs` mapping flattens nested documents and translates common ECS
+fields to canonical CEF keys:
 
-## Known limitations
-
-- The bundled mappings focus on common fields; bespoke environments should extend the mapping set.
-- JSON fragments embedded deeply within syslog messages are best extracted upstream for accuracy.
-- YAML overrides require PyYAML (optional dependency) when used.
-
-## API reference
-
-| Function | Description |
+| ECS | CEF |
 | --- | --- |
-| `parse_syslog(line: str) -> ParsedSyslog` | Parse RFC3164/RFC5424 line into structured data |
-| `from_json(event: dict) -> ParsedEvent` | Normalise JSON dict to a parsed event |
-| `to_cef(event: ParsedEvent, vendor, product, version, mapping)` | Encode a parsed event using the supplied mapping |
-| `convert_line(line: str, source: str | None = None, mapping: Mapping | None = None)` | High-level conversion helper |
+| `source.ip` / `client.ip` | `src` |
+| `source.port` / `client.port` | `spt` |
+| `destination.ip` / `server.ip` | `dst` |
+| `destination.port` / `server.port` | `dpt` |
+| `source.user.name`, `user.name` | `suser` |
+| `destination.user.name` | `duser` |
+| `source.bytes` / `destination.bytes` | `in` / `out` |
+| `host.name`, `host.ip` | `dvchost`, `dvc` |
+| `event.action`, `event.outcome`, `event.category` | `act`, `outcome`, `cat` |
+| `event.code` / `event.id` / `event.dataset` | CEF signature id |
+| `network.transport` | `proto` |
+| `url.original`, `http.request.method`, `user_agent.original` | `request`, `requestMethod`, `requestClientApplication` |
+| `file.name`, `file.path`, `file.size`, `file.hash.md5` | `fname`, `filePath`, `fsize`, `fileHash` |
+| `process.name`, `process.pid` | `deviceProcessName`, `dvcpid` |
+| `rule.name` | `cs1` (labelled `ruleName`) |
+| `message` | `msg` |
+
+Severity comes from `event.severity` (clamped to 0-10), else `log.level`
+(`info` → 3, `warning` → 5, `error` → 7, `critical` → 9, ...), else the
+syslog priority when present.
+
+## Mapping architecture
+
+Mappings translate parsed events into the CEF signature, name, severity
+and extension dictionary. Built-ins live under `jsoncef.mappings`:
+
+- `ecs`: Elastic Common Schema translation (see table above)
+- `default`: generic conversion preserving message, host and process info
+- `cisco`, `linux`, `f5`, `vmware`: vendor-tuned field extraction
+
+Mappings conform to a small protocol (`map(event) -> MappingResult`), so
+custom mappings are plain Python objects. For lighter customization,
+`--mapping-file` merges JSON/YAML overrides into the mapping result;
+override values support Python format strings referencing event fields
+(`{src}`, `{msg}`, ...).
+
+## Performance
+
+`scripts/bench.py` measures conversion throughput:
+
+```bash
+python scripts/bench.py samples/ecs.ndjson --lines 10000
+```
+
+Single-threaded on a commodity x86_64 Linux host (Python 3.12), the
+converter sustains roughly 27k syslog lines/s and 14k ECS JSON lines/s.
+Use `--workers` when CPU-bound mappings dominate the workload.
 
 ## Sample data & rsyslog templates
 
-Sample logs live under `tests/data`, sourced from the original `json-logs/` and `syslog-logs/` directories. For rsyslog configuration examples, see [RSYSLOG_TEMPLATES.md](RSYSLOG_TEMPLATES.md).
+Sample ECS events live in [samples/ecs.ndjson](samples/ecs.ndjson) and
+test fixtures under [tests/data/](tests/data/). For rsyslog JSON output
+configuration examples, see [RSYSLOG_TEMPLATES.md](RSYSLOG_TEMPLATES.md).
 
 ## Development
 
-- Run formatting and linting: `ruff check src && black src tests`
-- Execute the test suite: `pytest`
-- Type-check with `mypy`
-
-## Benchmarks
-
-On a sample dataset (`tests/data/cisco-ios.log`) processed with `python scripts/bench.py --lines 50000` on a laptop (Apple M2, Python 3.11), the converter sustains ~220k lines/sec in single-threaded mode.
+```bash
+git clone https://github.com/allamiro/jsoncef.git
+cd jsoncef
+python -m venv .venv && source .venv/bin/activate
+pip install -e .[dev]
+pytest
+ruff check src && black --check src tests && mypy src
+```
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE). Copyright (c) Tamir Suliman.

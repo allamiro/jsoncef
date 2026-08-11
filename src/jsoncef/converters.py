@@ -12,14 +12,14 @@ from .mappings import get_mapping
 from .mappings.base import Mapping
 from .parsing import ParsedSyslog
 from .parsing import parse_syslog as _parse_syslog
-from .utils import ParsedEvent, ensure_tz, sanitize_text
+from .utils import ParsedEvent, ensure_tz, flatten_json, sanitize_text
 
-__all__ = ["convert_line", "parse_syslog", "from_json", "to_cef"]
+__all__ = ["convert_line", "parse_syslog", "from_json", "select_mapping", "to_cef"]
 
 
-DEFAULT_VENDOR = "JSON-SYSLOG"
-DEFAULT_PRODUCT = "syslogcef"
-DEFAULT_VERSION = "0.1.0"
+DEFAULT_VENDOR = "JSONCEF"
+DEFAULT_PRODUCT = "jsoncef"
+DEFAULT_VERSION = "0.2.0"
 
 
 def parse_syslog(line: str, *, default_tz: tzinfo | None = None) -> ParsedSyslog:
@@ -27,19 +27,22 @@ def parse_syslog(line: str, *, default_tz: tzinfo | None = None) -> ParsedSyslog
 
 
 def from_json(event: MappingABC[str, Any], *, default_tz: tzinfo | None = None) -> ParsedEvent:
-    timestamp = _parse_timestamp(event)
+    flat = flatten_json(event)
+    timestamp = _parse_timestamp(flat)
     if timestamp:
         timestamp = ensure_tz(timestamp, default_tz)
-    host = _coalesce(event, ["host", "hostname", "deviceHostName"])
-    app = _coalesce(event, ["app", "appname", "process", "program"])
+    host = _coalesce(flat, ["host.name", "host.hostname", "host", "hostname", "deviceHostName"])
+    app = _coalesce(flat, ["app", "appname", "process", "program", "process.name"])
     priority = None
-    if "priority" in event:
-        try:
-            priority = int(event["priority"])
-        except (TypeError, ValueError):
-            priority = None
-    message = sanitize_text(event.get("message") or event.get("msg") or json.dumps(event))
-    fields = {key: value for key, value in event.items() if value is not None}
+    for priority_key in ("priority", "log.syslog.priority"):
+        if priority_key in flat:
+            try:
+                priority = int(flat[priority_key])
+            except (TypeError, ValueError):
+                priority = None
+            break
+    message = sanitize_text(flat.get("message") or flat.get("msg") or json.dumps(event))
+    fields = {key: value for key, value in flat.items() if value is not None}
     return ParsedEvent(
         timestamp=timestamp,
         host=host,
@@ -118,7 +121,7 @@ def convert_line(
 ) -> str:
     try:
         parsed_event = _parse_line_to_event(line, default_tz=default_tz)
-        mapping_obj = mapping or get_mapping(source)
+        mapping_obj = select_mapping(parsed_event, source, mapping)
         return to_cef(parsed_event, vendor, product, version, mapping_obj)
     except Exception as exc:
         if strict:
@@ -139,6 +142,32 @@ def convert_line(
         )
         mapping_obj = mapping or get_mapping("default")
         return to_cef(fallback_event, vendor, product, version, mapping_obj)
+
+
+def select_mapping(
+    event: ParsedEvent,
+    source: str | None = None,
+    mapping: Mapping | None = None,
+) -> Mapping:
+    """Resolve the mapping for an event: explicit mapping, named source, or auto-detect."""
+
+    if mapping is not None:
+        return mapping
+    if source:
+        return get_mapping(source)
+    return get_mapping("ecs" if _looks_like_ecs(event) else "default")
+
+
+def _looks_like_ecs(event: ParsedEvent) -> bool:
+    if event.raw is None:
+        return False
+    fields = event.fields
+    if "ecs.version" in fields:
+        return True
+    return "@timestamp" in fields and any(
+        key.startswith(("source.", "destination.", "event.", "host.", "client.", "server."))
+        for key in fields
+    )
 
 
 def _parse_line_to_event(

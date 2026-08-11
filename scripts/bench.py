@@ -4,11 +4,11 @@ import argparse
 import time
 from pathlib import Path
 
-from syslogcef.converters import convert_line
+from jsoncef.converters import convert_line
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Benchmark syslogcef conversion speed")
+    parser = argparse.ArgumentParser(description="Benchmark jsoncef conversion speed")
     parser.add_argument("path", help="Path to log file")
     parser.add_argument("--lines", type=int, default=10000, help="Number of lines to read")
     parser.add_argument("--source", default="default", help="Mapping source to use")

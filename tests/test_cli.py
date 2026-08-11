@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 
-from syslogcef import cli
+from jsoncef import cli
 
 
 def test_cli_json_input(capsys, monkeypatch):

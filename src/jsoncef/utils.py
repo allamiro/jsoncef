@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, tzinfo
@@ -64,6 +65,24 @@ def safe_float(value: Any) -> float | None:
         return None
 
 
+def flatten_json(data: Mapping[str, Any], parent: str = "", sep: str = ".") -> dict[str, Any]:
+    """Flatten nested JSON objects into dot-separated keys (``source.ip`` style)."""
+
+    items: dict[str, Any] = {}
+    for key, value in data.items():
+        full_key = f"{parent}{sep}{key}" if parent else str(key)
+        if isinstance(value, Mapping):
+            items.update(flatten_json(value, full_key, sep))
+        elif isinstance(value, (list, tuple)):
+            if all(not isinstance(item, (Mapping, list, tuple)) for item in value):
+                items[full_key] = ", ".join(str(item) for item in value)
+            else:
+                items[full_key] = json.dumps(value, default=str)
+        else:
+            items[full_key] = value
+    return items
+
+
 def ensure_tz(dt: datetime | None, default_tz: tzinfo | None) -> datetime | None:
     if dt is None:
         return None
@@ -79,5 +98,6 @@ __all__ = [
     "sanitize_text",
     "safe_int",
     "safe_float",
+    "flatten_json",
     "ensure_tz",
 ]

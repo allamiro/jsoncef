@@ -39,8 +39,8 @@ class CEFHeader:
         return "|".join(parts)
 
 
-_HEADER_ESCAPE = str.maketrans({"\\": r"\\\\", "|": r"\|", "=": r"\="})
-_EXTENSION_ESCAPE = str.maketrans({"\\": r"\\\\", "=": r"\="})
+_HEADER_ESCAPE = str.maketrans({"\\": r"\\", "|": r"\|", "\r": " ", "\n": " "})
+_EXTENSION_ESCAPE = str.maketrans({"\\": r"\\", "=": r"\=", "\r": r"\r", "\n": r"\n"})
 
 
 def escape_cef_header(value: str) -> str:
@@ -94,7 +94,7 @@ def build_cef(
     header: CEFHeader,
     extensions: Mapping[str, str] | Iterable[tuple[str, str]] | None = None,
 ) -> str:
-    payload = header.as_str()
+    payload = header.as_str() + "|"
     if extensions:
-        payload += " " + format_extensions(extensions)
+        payload += format_extensions(extensions)
     return payload

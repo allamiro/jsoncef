@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from syslogcef.converters import convert_line, from_json, parse_syslog, to_cef
-from syslogcef.mappings import get_mapping
+from jsoncef.converters import convert_line, from_json, parse_syslog, to_cef
+from jsoncef.mappings import get_mapping
 
 DATA_DIR = Path(__file__).parent / "data"
 

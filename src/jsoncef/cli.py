@@ -43,6 +43,7 @@ from .converters import (
     convert_line,
     from_json,
     parse_syslog,
+    select_mapping,
     to_cef,
 )
 from .mappings import get_mapping
@@ -62,8 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", default=DEFAULT_VERSION)
     parser.add_argument(
         "--source",
-        default="default",
-        help="Source mapping to use (cisco, linux, f5, vmware, default)",
+        default=None,
+        help=(
+            "Source mapping to use (ecs, cisco, linux, f5, vmware, default). "
+            "When omitted, ECS events are detected automatically and everything "
+            "else uses the default mapping."
+        ),
     )
     parser.add_argument("--watch", action="store_true", help="Tail the input file for new lines")
     parser.add_argument("--workers", type=int, default=1, help="Number of worker threads")
@@ -104,11 +109,10 @@ def main(argv: Iterable[str] | None = None) -> int:
 
     default_tz = _get_timezone(args.timezone)
 
-    base_mapping = get_mapping(args.source)
-    mapping: Mapping = base_mapping
+    mapping: Mapping | None = get_mapping(args.source) if args.source else None
     if args.mapping_file:
         overrides = load_mapping_file(args.mapping_file)
-        mapping = OverrideMapping(base_mapping, overrides)
+        mapping = OverrideMapping(mapping or get_mapping("default"), overrides)
 
     input_iter = open_input(args.input, watch=args.watch)
     output_stream: TextIO
@@ -185,7 +189,7 @@ def open_input(path: str, *, watch: bool) -> Iterator[str]:
 
 def convert_single(
     line: str,
-    mapping: Mapping,
+    mapping: Mapping | None,
     args: argparse.Namespace,
     default_tz: tzinfo | None,
 ) -> str:
@@ -203,7 +207,7 @@ def convert_single(
                 vendor=args.vendor,
                 product=args.product,
                 version=args.version,
-                mapping=mapping,
+                mapping=select_mapping(event, args.source, mapping),
             )
         except Exception:
             if args.strict:
