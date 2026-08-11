@@ -184,6 +184,14 @@ Sample ECS events live in [samples/ecs.ndjson](samples/ecs.ndjson) and
 test fixtures under [tests/data/](tests/data/). For rsyslog JSON output
 configuration examples, see [RSYSLOG_TEMPLATES.md](RSYSLOG_TEMPLATES.md).
 
+## Security
+
+Log content is treated as untrusted input. Header and extension values are
+escaped per the CEF specification and CR/LF are neutralized so crafted
+messages cannot forge header fields or split records. To report a
+vulnerability, see [SECURITY.md](SECURITY.md) — please do not open public
+issues for security reports.
+
 ## Development
 
 ```bash
@@ -194,6 +202,9 @@ pip install -e .[dev]
 pytest
 ruff check src && black --check src tests && mypy src
 ```
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Notable
+changes are tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
